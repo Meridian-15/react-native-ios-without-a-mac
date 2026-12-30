@@ -145,7 +145,7 @@ We're [Roomier](https://roomier.dev/mac/expo-free-builds-used-up), and we rent o
 
 It costs **US$139 a month** and you can [leave any day and pay only for the days you had it](https://roomier.dev/mac/order?for=month) (10 days cost US$104; from day 16 the month costs its full price), or **US$59 a week** or **US$15 a day**, where a day or a week ends by itself. You are a standard user by default (Xcode, the simulator, Homebrew, and CocoaPods run without `sudo`; administrator rights are available if you say so when you order, same price, with less memory).
 
-**This workflow on a Mac of your own:** it took 16 min 8 s on GitHub's standard Mac and 3 min 25 s on our Mac mini M6, one run each, without the wait for a Mac. [What was the same, and what wasn't](https://github.com/Meridian-15/ios-build-times/blob/main/whole-workflows/README.md). In a private repository, `npx -y roomier runner` connects a [rented M6](https://roomier.dev/mac/order?for=month&from=github), and `runs-on: roomier` sends the job there. In a public one, stay with GitHub's Macs: they're free.
+**This workflow on a Mac of your own:** it took 16 min 8 s on GitHub's standard Mac and 3 min 25 s on our Mac mini M6. After one changed line, it took 1 min 44 s there without its cache steps. One run each, without the wait for a Mac. [What was the same, and what wasn't](https://github.com/Meridian-15/ios-build-times/blob/main/whole-workflows/README.md). In a private repository, `npx -y roomier runner` connects a [rented M6](https://roomier.dev/mac/order?for=month&from=github), and `runs-on: roomier` sends the job there. In a public one, stay with GitHub's Macs: they're free.
 
 ## Pinned versions and verification status
 
