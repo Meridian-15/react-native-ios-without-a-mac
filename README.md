@@ -2,11 +2,11 @@
 
 First, know the free option from Expo itself: [Expo Build](https://expo.dev/pricing) (formerly EAS Build) includes **15 free iOS builds a month** (plus 15 Android builds) on its Free plan. If you need fewer than 15 iOS builds a month and don't mind its Free limits (low-priority queue, 1 macOS build at a time, 45-minute build timeout), `npx eas-cli build -p ios` is the quickest start and handles signing for you.
 
-This template is for when you want to build an Expo or plain React Native app for iOS **without an Expo account, without EAS's low-priority queue, and without a monthly build cap in a public repository**. Every push to `main` runs on GitHub Actions' `xcode-27` runner (free for public repositories), installs packages with `npm ci`, prebuilds iOS, installs CocoaPods, compiles a **Release** simulator build with `main.jsbundle` embedded so no Metro server is needed, boots a single-screen iPhone simulator to capture a screenshot, and packs an unsigned device `.ipa`. Live `xcode-27` build timings and screenshot are **pending the first run**.
+This template is for when you want to build an Expo or plain React Native app for iOS **without an Expo account, without EAS's low-priority queue, and without a monthly build cap in a public repository**. Every push to `main` runs on GitHub Actions' `xcode-27` runner (free for public repositories), installs packages with `npm ci`, prebuilds iOS, installs CocoaPods, compiles a **Release** simulator build with `main.jsbundle` embedded so no Metro server is needed, boots a single-screen iPhone simulator to capture a screenshot, and packs an unsigned device `.ipa`.
 
-<!-- Uncomment after the first green xcode-27 run saves docs/simulator.png:
 <img src="docs/simulator.png" width="230" alt="This template's Expo and React Native app in the iPhone simulator, captured by GitHub Actions">
--->
+
+That's this repository's app on December 30, 2026, from [its first run](https://github.com/Meridian-15/react-native-ios-without-a-mac/actions/runs/52659285504): 16 minutes on GitHub's Mac with nothing cached. The packages and CocoaPods took 2 of them, the simulator build with its picture 11, and the iPhone file 2.
 
 ## The free way in three steps (Windows or Linux)
 
@@ -22,12 +22,12 @@ git add --chmod=+x ci/*.sh
 
 ## What comes out
 
-`build` runs on every push to `main` and every pull request with zero secrets. Manual runs with **Sign** checked and `v*` tags also run `secrets` and `sign`. Live macOS output is **pending the first run** on GitHub's `xcode-27`.
+`build` runs on every push to `main` and every pull request with zero secrets. Manual runs with **Sign** checked and `v*` tags also run `secrets` and `sign`.
 
 | Job | Runner | Needs Apple account? | Artifact | What it proves |
 | --- | --- | --- | --- | --- |
-| `build` | `xcode-27` | No | `simulator-screenshot` (`build/simulator.png`) | `npm ci`, `expo prebuild --platform ios --no-install`, `pod install`, Release simulator compilation with `main.jsbundle` embedded (no Metro), app stayed alive on iOS 27 Simulator, and rendered UI. *(Pending the first run.)* |
-| `build` | `xcode-27` | No | `unsigned-ipa` (`build/App-unsigned.ipa`) | Release `iphoneos` (`arm64`) device build succeeded with `main.jsbundle` inside. Cannot install on a standard iPhone until signed. *(Pending the first run.)* |
+| `build` | `xcode-27` | No | `simulator-screenshot` (`build/simulator.png`) | `npm ci`, `expo prebuild --platform ios --no-install`, `pod install`, Release simulator compilation with `main.jsbundle` embedded (no Metro), app stayed alive on iOS 27 Simulator, and rendered UI. |
+| `build` | `xcode-27` | No | `unsigned-ipa` (`build/App-unsigned.ipa`) | Release `iphoneos` (`arm64`) device build succeeded with `main.jsbundle` inside. Cannot install on a standard iPhone until signed. |
 | `secrets` | `ubuntu-slim` | Checks secrets first | None | Fails in a few seconds with the exact missing secret names before booking a macOS runner. |
 | `sign` | `xcode-27` | Yes (US$99/year) | `signed-ipa` (`build/App.ipa`, `build/dSYMs.zip`) + optional TestFlight upload | Signed Release `.ipa` archived with Xcode 27 and uploaded to TestFlight when enabled. *(Not tried without a paid Apple account.)* |
 
@@ -150,7 +150,7 @@ It costs **US$139 a month** and you can [leave any day and pay only for the days
 Checked December 30, 2026: **Expo `~58.1.5`** (`expo-template-blank-typescript` `58.0.41`), **React Native `0.88.2`**, **React `19.3.0`**, **TypeScript `~6.0.3`**, **GitHub `xcode-27` runner** (macOS 27.0.1, finished Xcode 27.2 + iOS 27.2 simulators, Node 24.24.0, CocoaPods 1.17.0), **`actions/checkout@v7`** (`v7.0.1`), **`actions/setup-node@v7`** (`v7.2.0`), **`actions/cache@v6`** (`v6.1.0`), and **`actions/upload-artifact@v7`** (`v7.0.2`).
 
 - **Verified offline (`ci/selftest.sh`):** syntax on all 11 scripts, valid `package.json`/`package-lock.json`/`app.json`/`tsconfig.json` and 1024x1024 opaque RGB `assets/icon.png`, `bundle_id` and `app_entitlements_file` resolution, `detect_xcode_container` and `find_app_bundle`, `pick_iphone_simulator` duplicate-runtime merging and `iPhone Duo` avoidance (including Duo-only newest runtimes), `screenshot_has_rendered_ui` blank/launch-screen rejection, `verify_ipa` archive validation (`Info.plist`, executable, and `main.jsbundle`), `ci/secrets.sh` and `ci/upload.sh` validation, `ci/xcode.sh 27` RC skipping, mocked `ci/archive.sh` target-only signing patch + literal `Info.plist` version patch + empty-`.ipa` failure + restore, and workflow permissions/ordering checks.
-- **Pending the first run on GitHub `xcode-27`:** live `npm ci`, `npx expo prebuild --platform ios --no-install`, `pod install` against `https://cdn.cocoapods.org/`, Release simulator build with embedded `main.jsbundle`, `build/simulator.png`, and `build/App-unsigned.ipa`.
+- **Ran on GitHub's `xcode-27`** ([December 30, 2026](https://github.com/Meridian-15/react-native-ios-without-a-mac/actions/runs/52659285504), Xcode 27.2, iPhone 17 simulator with iOS 27.2): `npm ci`, `npx expo prebuild --platform ios --no-install`, `pod install` against `https://cdn.cocoapods.org/`, Release simulator build with embedded `main.jsbundle`, `build/simulator.png`, and `build/App-unsigned.ipa`.
 - **Not tried:** real Apple signing and TestFlight upload (`sign` job, requires a paid Apple Developer account).
 
 ```sh
