@@ -98,9 +98,16 @@ for rt in runtimes:
 if not by_version:
     sys.exit(1)
 
-best_key = max(by_version, key=lambda item: item[0])
+non_duo_versions = {
+    k: [d for d in devs if "duo" not in d[0].lower()]
+    for k, devs in by_version.items()
+}
+non_duo_versions = {k: v for k, v in non_duo_versions.items() if v}
+pool = non_duo_versions if non_duo_versions else by_version
+
+best_key = max(pool, key=lambda item: item[0])
 runtime_name = best_key[1]
-candidates = sorted(by_version[best_key])
+candidates = sorted(pool[best_key])
 
 def rank(item):
     dev_name = item[0]
@@ -113,6 +120,145 @@ def rank(item):
 best_name, best_udid = min(candidates, key=rank)
 sys.stdout.write(f"{runtime_name}|{best_name}|{best_udid}")
 '
+}
+
+# Returns 0 if a simulator screenshot PNG is valid (>= 100x100) and shows rendered UI
+# (>= 5 distinct RGB colors across the middle 60% of the screen), 1 if blank/uniform/corrupt.
+screenshot_has_rendered_ui() {
+  local png="$1"
+  [ -s "$png" ] || return 1
+  python3 - "$png" <<'PY'
+import struct, sys, zlib
+
+with open(sys.argv[1], "rb") as f:
+    data = f.read()
+if data[:8] != b"\x89PNG\r\n\x1a\n":
+    sys.exit(1)
+
+pos = 8
+w = h = bit_depth = color_type = 0
+idat = bytearray()
+while pos + 8 <= len(data):
+    length, ctype = struct.unpack(">I4s", data[pos:pos+8])
+    chunk = data[pos+8:pos+8+length]
+    pos += 12 + length
+    if ctype == b"IHDR":
+        if len(chunk) < 10:
+            sys.exit(1)
+        w, h, bit_depth, color_type = struct.unpack(">IIBB", chunk[:10])
+    elif ctype == b"IDAT":
+        idat.extend(chunk)
+    elif ctype == b"IEND":
+        break
+
+if w < 100 or h < 100 or bit_depth not in (8, 16) or color_type not in (2, 6):
+    sys.exit(1)
+
+channels = 3 if color_type == 2 else 4
+sample_bytes = bit_depth // 8
+bpp = channels * sample_bytes
+stride = w * bpp
+try:
+    raw = zlib.decompress(bytes(idat))
+except zlib.error:
+    sys.exit(1)
+
+if len(raw) < h * (stride + 1):
+    sys.exit(1)
+
+prev = bytearray(stride)
+colors = set()
+y_start, y_end = int(h * 0.20), int(h * 0.80)
+x_step = max(1, w // 40)
+y_step = max(1, (y_end - y_start) // 40)
+
+def paeth(a, b, c):
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    return b if pb <= pc else c
+
+offset = 0
+for y in range(h):
+    ftype = raw[offset]
+    offset += 1
+    row = bytearray(raw[offset:offset+stride])
+    offset += stride
+    if ftype == 1:
+        for i in range(bpp, stride):
+            row[i] = (row[i] + row[i - bpp]) & 0xFF
+    elif ftype == 2:
+        for i in range(stride):
+            row[i] = (row[i] + prev[i]) & 0xFF
+    elif ftype == 3:
+        for i in range(stride):
+            left = row[i - bpp] if i >= bpp else 0
+            row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
+    elif ftype == 4:
+        for i in range(stride):
+            left = row[i - bpp] if i >= bpp else 0
+            up = prev[i]
+            up_left = prev[i - bpp] if i >= bpp else 0
+            row[i] = (row[i] + paeth(left, up, up_left)) & 0xFF
+    if y_start <= y < y_end and (y - y_start) % y_step == 0:
+        for x in range(int(w * 0.1), int(w * 0.9), x_step):
+            idx = x * bpp
+            colors.add((row[idx], row[idx + sample_bytes], row[idx + 2 * sample_bytes]))
+            if len(colors) >= 5:
+                sys.exit(0)
+    prev = row
+
+sys.exit(1)
+PY
+}
+
+# Verifies that an .ipa is a valid non-empty zip containing Payload/<App>.app/Info.plist,
+# a non-empty app executable, and a non-empty embedded main.jsbundle.
+verify_ipa() {
+  local ipa="$1" err=""
+  if [ ! -s "$ipa" ]; then
+    stop "IPA is missing or empty" "Expected a non-empty .ipa archive at $ipa."
+  fi
+  if ! err="$(python3 - "$ipa" <<'PY' 2>&1
+import plistlib, sys, zipfile
+
+ipa_path = sys.argv[1]
+try:
+    zf = zipfile.ZipFile(ipa_path, "r")
+except zipfile.BadZipFile:
+    sys.exit("File is not a valid zip archive.")
+
+with zf:
+    infos = {info.filename: info for info in zf.infolist()}
+    plist_entry = None
+    app_prefix = None
+    for name, info in infos.items():
+        parts = name.split("/")
+        if len(parts) == 3 and parts[0] == "Payload" and parts[1].endswith(".app") and parts[2] == "Info.plist":
+            if info.file_size > 0:
+                plist_entry = name
+                app_prefix = f"Payload/{parts[1]}/"
+                break
+    if not plist_entry:
+        sys.exit("Archive does not contain a non-empty Payload/<App>.app/Info.plist.")
+    try:
+        plist = plistlib.loads(zf.read(plist_entry))
+    except Exception as exc:
+        sys.exit(f"Could not parse {plist_entry}: {exc}")
+    exec_name = plist.get("CFBundleExecutable", "")
+    if not exec_name:
+        sys.exit(f"{plist_entry} is missing CFBundleExecutable.")
+    exec_info = infos.get(app_prefix + exec_name)
+    if exec_info is None or exec_info.file_size == 0:
+        sys.exit(f"App executable {app_prefix}{exec_name} is missing or empty inside the .ipa.")
+    bundle_info = infos.get(app_prefix + "main.jsbundle")
+    if bundle_info is None or bundle_info.file_size == 0:
+        sys.exit(f"Embedded JavaScript bundle {app_prefix}main.jsbundle is missing or empty inside the .ipa.")
+PY
+  )"; then
+    stop "Invalid or empty .ipa archive" "$ipa failed verification: $err"
+  fi
 }
 
 # Sets XCODE_FLAG (-workspace or -project), XCODE_PATH, XCODE_PROJ, and IOS_SCHEME.
@@ -285,8 +431,16 @@ PY
 
 # Returns the app target's CODE_SIGN_ENTITLEMENTS path if configured and present on disk.
 app_entitlements_file() {
-  local pbx="${XCODE_PROJ:-}/project.pbxproj"
-  if [ -z "${XCODE_PROJ:-}" ] || [ ! -f "$pbx" ]; then return; fi
+  local proj="${XCODE_PROJ:-}" item=""
+  if [ -z "$proj" ] && [ -d "$IOS_DIR" ]; then
+    for item in "$IOS_DIR"/*.xcodeproj; do
+      [ -d "$item" ] || continue
+      case "${item##*/}" in Pods.xcodeproj) continue ;; esac
+      proj="$item"; break
+    done
+  fi
+  local pbx="${proj:-}/project.pbxproj"
+  if [ -z "$proj" ] || [ ! -f "$pbx" ]; then return; fi
   python3 - "$pbx" "$IOS_DIR" "${IOS_SCHEME:-}" <<'PY' 2>/dev/null || true
 import json, os, subprocess, sys
 pbx, ios_dir, scheme = sys.argv[1], sys.argv[2], sys.argv[3]

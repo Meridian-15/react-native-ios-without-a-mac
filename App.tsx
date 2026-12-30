@@ -8,13 +8,9 @@ import {
   View,
 } from 'react-native';
 
-declare global {
-  var HermesInternal: object | null | undefined;
-}
-
 export default function App() {
   const [taps, setTaps] = useState(0);
-  const engine = globalThis.HermesInternal ? 'Hermes' : 'JavaScriptCore';
+  const engine = (globalThis as { HermesInternal?: unknown }).HermesInternal ? 'Hermes' : 'JavaScriptCore';
   const buildMode = __DEV__ ? 'Debug (Metro)' : 'Release (Embedded JS)';
 
   return (

@@ -83,14 +83,28 @@ app_is_running() {
   if [ -n "$app_pid" ] && ! kill -0 "$app_pid" 2>/dev/null; then
     return 1
   fi
-  if ! xcrun simctl spawn "$phone" launchctl list 2>/dev/null | grep -Fq "$app_id"; then
-    return 1
+  local jobs=""
+  jobs="$(xcrun simctl spawn "$phone" launchctl list 2>/dev/null || true)"
+  if [ -z "$jobs" ]; then
+    [ -n "$app_pid" ]
+    return $?
   fi
-  return 0
+  printf '%s\n' "$jobs" | awk -v id="$app_id" '
+    $1 ~ /^[0-9]+$/ {
+      label = $3
+      if (label == id) { found = 1; next }
+      pos = index(label, ":" id)
+      if (pos > 0) {
+        after = substr(label, pos + length(id) + 1, 1)
+        if (after == "" || after == "[") { found = 1; next }
+      }
+    }
+    END { exit(found ? 0 : 1) }
+  '
 }
 
 dump_crash_logs() {
-  echo "App process exited before screenshot; dumping recent simulator logs for $exec_name:" >&2
+  echo "Dumping recent simulator logs for $exec_name:" >&2
   xcrun simctl spawn "$phone" log show --last 2m --predicate "process == \"$exec_name\"" --style compact 2>/dev/null | tail -n 50 >&2 || true
 }
 
@@ -103,81 +117,7 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
   fi
 
   xcrun simctl io "$phone" screenshot --type=png "$probe" >/dev/null 2>&1 || true
-  if [ -s "$probe" ] && python3 - "$probe" <<'PY'
-import struct, sys, zlib
-
-with open(sys.argv[1], "rb") as f:
-    data = f.read()
-if data[:8] != b"\x89PNG\r\n\x1a\n":
-    sys.exit(1)
-
-pos = 8
-w = h = bit_depth = color_type = 0
-idat = bytearray()
-while pos + 8 <= len(data):
-    length, ctype = struct.unpack(">I4s", data[pos:pos+8])
-    chunk = data[pos+8:pos+8+length]
-    pos += 12 + length
-    if ctype == b"IHDR":
-        w, h, bit_depth, color_type = struct.unpack(">IIBB", chunk[:10])
-    elif ctype == b"IDAT":
-        idat.extend(chunk)
-    elif ctype == b"IEND":
-        break
-
-if bit_depth != 8 or color_type not in (2, 6) or w < 10 or h < 10:
-    sys.exit(0)
-
-bpp = 3 if color_type == 2 else 4
-stride = w * bpp
-raw = zlib.decompress(bytes(idat))
-
-prev = bytearray(stride)
-colors = set()
-y_start, y_end = int(h * 0.20), int(h * 0.80)
-x_step = max(1, w // 40)
-y_step = max(1, (y_end - y_start) // 40)
-
-def paeth(a, b, c):
-    p = a + b - c
-    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-    if pa <= pb and pa <= pc:
-        return a
-    return b if pb <= pc else c
-
-offset = 0
-for y in range(h):
-    ftype = raw[offset]
-    offset += 1
-    row = bytearray(raw[offset:offset+stride])
-    offset += stride
-    if ftype == 1:
-        for i in range(bpp, stride):
-            row[i] = (row[i] + row[i - bpp]) & 0xFF
-    elif ftype == 2:
-        for i in range(stride):
-            row[i] = (row[i] + prev[i]) & 0xFF
-    elif ftype == 3:
-        for i in range(stride):
-            left = row[i - bpp] if i >= bpp else 0
-            row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
-    elif ftype == 4:
-        for i in range(stride):
-            left = row[i - bpp] if i >= bpp else 0
-            up = prev[i]
-            up_left = prev[i - bpp] if i >= bpp else 0
-            row[i] = (row[i] + paeth(left, up, up_left)) & 0xFF
-    if y_start <= y < y_end and (y - y_start) % y_step == 0:
-        for x in range(int(w * 0.1), int(w * 0.9), x_step):
-            idx = x * bpp
-            colors.add((row[idx], row[idx + 1], row[idx + 2]))
-            if len(colors) >= 5:
-                sys.exit(0)
-    prev = row
-
-sys.exit(1)
-PY
-  then
+  if screenshot_has_rendered_ui "$probe"; then
     echo "Rendered UI detected on check $attempt."
     rendered=1
     break
@@ -186,12 +126,12 @@ PY
   sleep 2
 done
 
-if [ "$rendered" = 1 ]; then
-  sleep 2
-else
-  echo "Warning: screenshot still looked uniform after waiting; checking app logs."
-  xcrun simctl spawn "$phone" log show --last 2m --predicate "process == \"$exec_name\"" --style compact 2>/dev/null | tail -n 30 || true
+if [ "$rendered" != 1 ]; then
+  dump_crash_logs
+  stop "App stayed on a blank or launch screen" "$app_id stayed uniform across 10 simulator checks on $device_name ($runtime). Check the simulator logs above for JavaScript startup or bundle loading errors."
 fi
+
+sleep 2
 
 # Confirm the process is still alive right before taking the final screenshot.
 if ! app_is_running; then
@@ -201,8 +141,9 @@ fi
 
 xcrun simctl io "$phone" screenshot --type=png "$OUT_DIR/simulator.png"
 
-if [ ! -s "$OUT_DIR/simulator.png" ]; then
-  stop "Simulator screenshot is empty" "xcrun simctl io screenshot did not write $OUT_DIR/simulator.png."
+if ! screenshot_has_rendered_ui "$OUT_DIR/simulator.png"; then
+  dump_crash_logs
+  stop "Simulator screenshot is blank or launch screen only" "$OUT_DIR/simulator.png was missing, corrupt, or uniform after launch."
 fi
 
 ls -lh "$OUT_DIR/simulator.png"

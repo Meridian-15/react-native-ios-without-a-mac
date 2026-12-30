@@ -146,7 +146,82 @@ sim_fallback="$(pick_iphone_simulator <<'JSON'
 JSON
 )"
 [ "$sim_fallback" = "iOS 27.10|iPhone Air|00000000-0000-0000-0000-000000000012" ] || fail "pick_iphone_simulator fallback failed: $sim_fallback"
+
+sim_duo_only_newest="$(pick_iphone_simulator <<'JSON'
+{
+  "runtimes": [
+    {"name": "iOS 27.0", "identifier": "rt-27-0", "isAvailable": true},
+    {"name": "iOS 27.1", "identifier": "rt-27-1", "isAvailable": true}
+  ],
+  "devices": {
+    "rt-27-0": [{"name": "iPhone 17", "udid": "00000000-0000-0000-0000-000000000021", "isAvailable": true}],
+    "rt-27-1": [{"name": "iPhone Duo", "udid": "00000000-0000-0000-0000-000000000022", "isAvailable": true}]
+  }
+}
+JSON
+)"
+[ "$sim_duo_only_newest" = "iOS 27.0|iPhone 17|00000000-0000-0000-0000-000000000021" ] || fail "pick_iphone_simulator should skip Duo-only newest runtime: $sim_duo_only_newest"
 ok "pick_iphone_simulator merges duplicate runtimes and avoids iPhone Duo"
+
+# 5b. screenshot_has_rendered_ui rejects blank/launch/tiny PNGs and accepts rendered UI PNGs.
+python3 - "$tmp" <<'PY'
+import os, struct, sys, zlib
+
+out = sys.argv[1]
+def write_png(path, w, h, row_fn):
+    def chunk(ctype, data):
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        raw.extend(row_fn(y, w))
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n")
+        f.write(chunk(b"IHDR", ihdr))
+        f.write(chunk(b"IDAT", zlib.compress(bytes(raw))))
+        f.write(chunk(b"IEND", b""))
+
+write_png(os.path.join(out, "blank.png"), 120, 200, lambda y, w: bytes([255, 255, 255]) * w)
+write_png(os.path.join(out, "tiny.png"), 4, 4, lambda y, w: bytes([(x * 50) & 255 for x in range(w * 3)]))
+write_png(os.path.join(out, "rendered.png"), 120, 200, lambda y, w: bytes([15, 23, 42] if y < 60 else [56, 189, (y % 200)]) * w)
+with open(os.path.join(out, "corrupt.png"), "wb") as f:
+    f.write(b"not a png")
+PY
+if screenshot_has_rendered_ui "$tmp/blank.png"; then fail "screenshot_has_rendered_ui accepted uniform white launch screen"; fi
+if screenshot_has_rendered_ui "$tmp/tiny.png"; then fail "screenshot_has_rendered_ui accepted tiny 4x4 PNG"; fi
+if screenshot_has_rendered_ui "$tmp/corrupt.png"; then fail "screenshot_has_rendered_ui accepted corrupt PNG"; fi
+screenshot_has_rendered_ui "$tmp/rendered.png" || fail "screenshot_has_rendered_ui rejected multi-color UI PNG"
+ok "screenshot_has_rendered_ui rejects uniform/tiny/corrupt PNGs and accepts rendered UI"
+
+# 5c. verify_ipa rejects missing, empty, or incomplete .ipa archives and accepts valid ones.
+python3 - "$tmp" <<'PY'
+import os, plistlib, sys, zipfile
+
+out = sys.argv[1]
+open(os.path.join(out, "zero.ipa"), "wb").close()
+with zipfile.ZipFile(os.path.join(out, "empty.ipa"), "w"):
+    pass
+plist_bytes = plistlib.dumps({"CFBundleExecutable": "Demo", "CFBundleIdentifier": "com.example.demo"})
+with zipfile.ZipFile(os.path.join(out, "no-bundle.ipa"), "w") as zf:
+    zf.writestr("Payload/Demo.app/Info.plist", plist_bytes)
+    zf.writestr("Payload/Demo.app/Demo", b"\xcf\xfa\xed\xfe")
+with zipfile.ZipFile(os.path.join(out, "empty-exec.ipa"), "w") as zf:
+    zf.writestr("Payload/Demo.app/Info.plist", plist_bytes)
+    zf.writestr("Payload/Demo.app/Demo", b"")
+    zf.writestr("Payload/Demo.app/main.jsbundle", b"hbc")
+with zipfile.ZipFile(os.path.join(out, "valid.ipa"), "w") as zf:
+    zf.writestr("Payload/Demo.app/Info.plist", plist_bytes)
+    zf.writestr("Payload/Demo.app/Demo", b"\xcf\xfa\xed\xfe")
+    zf.writestr("Payload/Demo.app/main.jsbundle", b"hermes-bytecode")
+PY
+for bad_ipa in "$tmp/missing.ipa" "$tmp/zero.ipa" "$tmp/empty.ipa" "$tmp/no-bundle.ipa" "$tmp/empty-exec.ipa"; do
+  if (verify_ipa "$bad_ipa" >/dev/null 2>&1); then
+    fail "verify_ipa accepted invalid archive: $bad_ipa"
+  fi
+done
+(verify_ipa "$tmp/valid.ipa") || fail "verify_ipa rejected valid .ipa archive"
+ok "verify_ipa rejects empty/incomplete .ipa archives and accepts valid ones"
 
 # 6. ci/secrets.sh fails clearly when secrets are missing and never echoes values.
 out="$(env -i PATH="$PATH" HOME="$HOME" bash ci/secrets.sh 2>&1 || true)"
@@ -318,13 +393,47 @@ if [ "$mode" = "archive" ]; then
 elif [ "$mode" = "-exportArchive" ]; then
   [ "$(plutil -extract "provisioningProfiles.com\.custom\.rn" raw "$export_plist")" = "11111111-2222-3333-4444-555555555555" ]
   mkdir -p "$export_path"
-  echo "dummy-ipa" > "$export_path/BuiltWithoutAMac.ipa"
+  if [ "${MOCK_EMPTY_IPA:-0}" = 1 ]; then
+    : > "$export_path/BuiltWithoutAMac.ipa"
+  else
+    python3 - "$export_path/BuiltWithoutAMac.ipa" <<'PY'
+import plistlib, sys, zipfile
+plist_bytes = plistlib.dumps({"CFBundleExecutable": "BuiltWithoutAMac", "CFBundleIdentifier": "com.custom.rn"})
+with zipfile.ZipFile(sys.argv[1], "w") as zf:
+    zf.writestr("Payload/BuiltWithoutAMac.app/Info.plist", plist_bytes)
+    zf.writestr("Payload/BuiltWithoutAMac.app/BuiltWithoutAMac", b"\xcf\xfa\xed\xfe")
+    zf.writestr("Payload/BuiltWithoutAMac.app/main.jsbundle", b"hermes-bytecode")
+PY
+  fi
 fi
 MOCK
   chmod +x "$arch_repo/mockbin/xcodebuild"
 
+  # Check app_entitlements_file auto-discovers XCODE_PROJ when unset.
+  cat > "$arch_repo/ios/BuiltWithoutAMac/BuiltWithoutAMac.entitlements" <<'ENT'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>aps-environment</key><string>production</string></dict></plist>
+ENT
+  python3 - "$arch_repo/ios/BuiltWithoutAMac.xcodeproj/project.pbxproj" <<'PY'
+import sys
+p = sys.argv[1]
+t = open(p).read().replace(
+    "INFOPLIST_FILE = BuiltWithoutAMac/Info.plist;",
+    "CODE_SIGN_ENTITLEMENTS = BuiltWithoutAMac/BuiltWithoutAMac.entitlements;\n\t\t\t\tINFOPLIST_FILE = BuiltWithoutAMac/Info.plist;",
+)
+open(p, "w").write(t)
+PY
+  ent_found="$(IOS_DIR="$arch_repo/ios" XCODE_PROJ="" IOS_SCHEME="" app_entitlements_file)"
+  [ "$ent_found" = "$arch_repo/ios/BuiltWithoutAMac/BuiltWithoutAMac.entitlements" ] || fail "app_entitlements_file did not auto-discover entitlements: $ent_found"
+  cp "$tmp/pbx.before" "$arch_repo/ios/BuiltWithoutAMac.xcodeproj/project.pbxproj"
+
   if (cd "$arch_repo" && SIGN_IDENTITY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA SIGN_TEAM=TEAM123456 SIGN_PROFILE=11111111-2222-3333-4444-555555555555 SIGN_BUNDLE_ID=com.custom.rn SIGN_METHOD=app-store-connect CI_BUILD_NUMBER=1.2.3.4 bash ci/archive.sh >/dev/null 2>&1); then
     fail "ci/archive.sh accepted 4-part CFBundleVersion"
+  fi
+
+  if (cd "$arch_repo" && MOCK_EMPTY_IPA=1 PATH="$arch_repo/mockbin:$PATH" SIGN_IDENTITY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA SIGN_TEAM=TEAM123456 SIGN_PROFILE=11111111-2222-3333-4444-555555555555 SIGN_BUNDLE_ID=com.custom.rn SIGN_METHOD=app-store-connect CI_BUILD_NUMBER=42 bash ci/archive.sh >/dev/null 2>&1); then
+    fail "ci/archive.sh accepted empty 0-byte .ipa"
   fi
 
   (cd "$arch_repo" && PATH="$arch_repo/mockbin:$PATH" SIGN_IDENTITY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA SIGN_TEAM=TEAM123456 SIGN_PROFILE=11111111-2222-3333-4444-555555555555 SIGN_BUNDLE_ID=com.custom.rn SIGN_METHOD=app-store-connect CI_BUILD_NUMBER=42 CI_MARKETING_VERSION=1.2.3 bash ci/archive.sh >/dev/null)
@@ -332,7 +441,7 @@ MOCK
   [ -s "$arch_repo/build/dSYMs.zip" ] || fail "ci/archive.sh did not produce build/dSYMs.zip"
   cmp -s "$tmp/pbx.before" "$arch_repo/ios/BuiltWithoutAMac.xcodeproj/project.pbxproj" || fail "ci/archive.sh did not restore project.pbxproj"
   cmp -s "$tmp/plist.before" "$arch_repo/ios/BuiltWithoutAMac/Info.plist" || fail "ci/archive.sh did not restore Info.plist"
-  ok "ci/archive.sh mocked archive, target-only patch, Info.plist version patch, and clean restore"
+  ok "ci/archive.sh mocked archive, target-only patch, Info.plist version patch, empty-IPA failure, and clean restore"
 fi
 
 # 9. Workflows use minimal permissions, newest action majors, valid scripts, and simulator checks.
@@ -348,8 +457,12 @@ with open("ci/simulator.sh", encoding="utf-8") as f:
     sim = f.read()
 assert "-configuration Release -sdk iphonesimulator" in sim, "ci/simulator.sh must build Release for iphonesimulator"
 assert "main.jsbundle" in sim, "ci/simulator.sh must verify embedded main.jsbundle"
+assert "launchctl list 2>/dev/null | grep -Fq" not in sim, "ci/simulator.sh must not pipe launchctl list into grep -Fq under pipefail"
+assert 'stop "App stayed on a blank or launch screen"' in sim, "ci/simulator.sh must fail loudly when screenshot stays on launch screen"
 assert sim.index("xcodebuild build") < sim.index("simctl boot"), "ci/simulator.sh must compile before booting simulator"
 assert sim.index("app_is_running") < sim.index('screenshot --type=png "$OUT_DIR/simulator.png"'), "ci/simulator.sh must verify process liveness before final screenshot"
+for script in ("ci/unsigned.sh", "ci/archive.sh"):
+    assert "verify_ipa " in open(script, encoding="utf-8").read(), f"{script} must call verify_ipa"
 PY
 ok "workflow permissions, script references, Release JS bundle check, and liveness-before-screenshot order"
 

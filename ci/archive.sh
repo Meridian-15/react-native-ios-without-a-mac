@@ -18,7 +18,7 @@ fi
 build_number="${CI_BUILD_NUMBER:-${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}}"
 marketing_version="${CI_MARKETING_VERSION:-}"
 
-if ! printf '%s' "$build_number" | grep -Eq '^[0-9]+(\.[0-9]+){0,2}$'; then
+if [[ ! "$build_number" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
   stop "Invalid CFBundleVersion: $build_number" "Apple requires CFBundleVersion to be one to three dot-separated integers (for example 42 or 1.0.42)."
 fi
 
@@ -162,11 +162,18 @@ xcodebuild -exportArchive \
   -exportPath "$work/out" \
   -exportOptionsPlist "$options"
 
-ipa_file="$(find "$work/out" -maxdepth 1 -name '*.ipa' | head -1)"
+ipa_file=""
+for candidate in "$work/out"/*.ipa; do
+  if [ -f "$candidate" ]; then
+    ipa_file="$candidate"
+    break
+  fi
+done
 if [ -z "$ipa_file" ]; then
   stop "Export produced no .ipa" "xcodebuild -exportArchive finished without creating an .ipa file."
 fi
 mv -f "$ipa_file" "$OUT_DIR/App.ipa"
+verify_ipa "$OUT_DIR/App.ipa"
 mkdir -p "$work/App.xcarchive/dSYMs"
 ditto -c -k --keepParent "$work/App.xcarchive/dSYMs" "$OUT_DIR/dSYMs.zip"
 ls -lh "$OUT_DIR"

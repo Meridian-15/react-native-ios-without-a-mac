@@ -39,7 +39,5 @@ cp -R "$app_path" "$work/ipa/Payload/"
 rm -f "$out_abs/App-unsigned.ipa"
 (cd "$work/ipa" && zip -qry "$out_abs/App-unsigned.ipa" Payload)
 
-if [ ! -s "$out_abs/App-unsigned.ipa" ]; then
-  stop "Failed to package unsigned .ipa" "$OUT_DIR/App-unsigned.ipa was not created."
-fi
+verify_ipa "$out_abs/App-unsigned.ipa"
 ls -lh "$OUT_DIR/App-unsigned.ipa"
