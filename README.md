@@ -8,6 +8,8 @@ This template is for when you want to build an Expo or plain React Native app fo
 
 That's this repository's app on December 30, 2026, from [its first run](https://github.com/Meridian-15/react-native-ios-without-a-mac/actions/runs/52659285504): 16 minutes on GitHub's Mac with nothing cached. The packages and CocoaPods took 2 of them, the simulator build with its picture 11, and the iPhone file 2.
 
+We're [Roomier](https://roomier.dev/mac/expo-free-builds-used-up), and we rent out Macs. If you need to tap through your app instead of reading CI screenshots, `npx -y roomier up` in your project folder on Windows or Linux builds it on a rented Mac mini M6 and opens it in an iPhone simulator in your browser. Xcode 27.3 and the iPhone simulator are on it, and nobody asks for your ID. It's [US$15 a day](https://roomier.dev/mac/order?for=day&from=github), US$59 a week or US$139 a month. [What it's good for](#when-you-want-an-interactive-iphone-simulator-instead-of-waiting-on-ci)
+
 ## The free way in three steps (Windows or Linux)
 
 1. **Create your repository from this template.** Click **Use this template** on GitHub, pick **Public** so GitHub's standard `xcode-27` macOS runner is free, and clone it on Windows or Linux.
